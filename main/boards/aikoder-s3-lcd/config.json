@@ -1,0 +1,12 @@
+{
+    "type": "aikoder-s3-lcd",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "aikoder-s3-lcd",
+            "sdkconfig_append": [
+                "CONFIG_SPIRAM_MODE_QUAD=y"
+            ]
+        }
+    ]
+}

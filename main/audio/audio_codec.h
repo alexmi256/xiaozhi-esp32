@@ -49,6 +49,13 @@ public:
     inline bool input_enabled() const { return input_enabled_; }
     inline bool output_enabled() const { return output_enabled_; }
 
+    // Optional hook: called from OutputData() with the mean amplitude
+    // (0.0-1.0) of each block actually sent to the speaker. Used to drive
+    // mouth lip-sync animations off the real audio signal.
+    void SetAudioLevelCallback(std::function<void(float)> callback) {
+        on_audio_level_ = callback;
+    }
+
 protected:
     i2s_chan_handle_t tx_handle_ = nullptr;
     i2s_chan_handle_t rx_handle_ = nullptr;
@@ -63,6 +70,8 @@ protected:
     int output_channels_ = 1;
     int output_volume_ = 70;
     float input_gain_ = 0.0;
+
+    std::function<void(float)> on_audio_level_;
 
     virtual int Read(int16_t* dest, int samples) = 0;
     virtual int Write(const int16_t* data, int samples) = 0;

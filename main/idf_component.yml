@@ -126,6 +126,11 @@ dependencies:
     version: ^2.12.11
     rules:
     - if: target in [esp32h2, esp32p4]
+    matches:
+    - if: target == esp32h2
+    - if: target == esp32p4 && $CONFIG{BOARD_TYPE_OSPTEK_ESP32_P4C5_AI_ASSISTANT} != True
+    - if: target == esp32p4 && $CONFIG{BOARD_TYPE_OSPTEK_ESP32_P4C5_AI_ASSISTANT} == True
+      version: ~2.12.9
   espressif/esp_wifi_remote:
     version: ^1.6.4
     rules:

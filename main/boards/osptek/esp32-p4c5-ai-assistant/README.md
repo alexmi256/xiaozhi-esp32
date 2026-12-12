@@ -12,6 +12,9 @@ Custom board scaffold for the OSPTEK ESP32-P4C5 development board (`ESP32-P4NRW3
   - `SLAVE_RESET` (`C5CHIP_PU`): `GPIO54`
 - **Button:** `BOOT` (`K2` via `U10` mux when `S1` = UP) on `GPIO35` (active low)
 - **Shared I2C Bus (`I2C_NUM_1`):** `SDA = GPIO7`, `SCL = GPIO8`
+- **SPI Flash & Co-processor Alignment:**
+  - `CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y` is enabled in both variants for the carrier's 16 MB Boya NOR flash chip.
+  - `main/idf_component.yml` pins `espressif/esp_hosted` to `~2.12.9` (`2.12.x`) for `BOARD_TYPE_OSPTEK_ESP32_P4C5_AI_ASSISTANT` to stay aligned with the ESP32-C5 firmware (`ESP32-C5_ESP-Hosted_v2.12.9_merged_0x0.bin`) without `2.13.x` version-mismatch / transport-size warnings.
 
 ## Audio Profiles (Build Variants)
 
@@ -26,7 +29,7 @@ Two mutually exclusive build variants isolate the Stage 1 on-board codec from th
 
 ## Build & Flash
 
-Source ESP-IDF v6.x first, then build from `vendor/xiaozhi-esp32`:
+Source ESP-IDF v6.x first, then build from `vendor/xiaozhi-esp32` using `scripts/build.py` (required for WakeNet AFE wake-word configuration and packing `srmodels` into `generated_assets.bin` on the `assets` partition; bare `idf.py build` leaves `CONFIG_WAKE_WORD_DISABLED=y` by default):
 
 ```bash
 source /opt/esp-idf/export.sh
@@ -44,6 +47,17 @@ Set carrier switch `S1` to **UP (P4)** and flash over debug USB-C `J7` (`/dev/tt
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
+> **Note:** After initial provisioning/activation, always flash with `idf.py -p /dev/ttyACM0 flash` rather than writing `merged-binary.bin` at `0x0`, so the `nvs` partition (Wi-Fi credentials, board UUID, and activation state) is preserved.
+
+## Headless Controls & Bring-Up
+
+- **Wi-Fi Provisioning & Re-Provisioning (`BOOT` / `GPIO35`):**
+  - **Single click during startup** (`kDeviceStateStarting`) or **long press** (`OnLongPress` → `EnterWifiConfigMode()`) at any supported runtime state enters Wi-Fi configuration mode (`Xiaozhi-XXXX` SoftAP captive portal at `192.168.4.1`).
+- **Offline Audio Loopback (`AudioTesting`):**
+  - While in Wi-Fi configuration mode (`kDeviceStateWifiConfiguring`), a **single click** on `BOOT` toggles `kDeviceStateAudioTesting` (`EnableAudioTesting(true/false)`), routing the on-board MEMS mic directly to the `J9` speaker for offline hardware verification.
+- **Conversation Toggle:**
+  - Once connected and activated, a **single click** on `BOOT` toggles the voice chat state (`ToggleChatState()`), or use the configured WakeNet wake word.
+
 ## Current Stage Scope
 
-This scaffold provides headless Wi-Fi (`WifiBoard` via `ESP-Hosted` on ESP32-C5), `BOOT` button (`GPIO35`), `NoDisplay`, and isolated audio profile selection. Display/touch, camera, backlight PWM, and `Xvf3800AudioCodec` are deferred to subsequent bring-up stages.
+This stage provides headless Wi-Fi (`WifiBoard` via `ESP-Hosted` v2.12.x on ESP32-C5), `BOOT` button (`GPIO35` click + long-press re-provisioning), `NoDisplay`, WakeNet/AFE voice loop (`ES8311` + `NS4150` on `J9`), and isolated audio profile selection. Display/touch, camera, backlight PWM, and `Xvf3800AudioCodec` are deferred to subsequent bring-up stages.

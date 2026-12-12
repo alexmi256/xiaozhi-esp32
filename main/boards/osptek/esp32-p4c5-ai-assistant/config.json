@@ -1,0 +1,51 @@
+{
+    "manufacturer": "osptek",
+    "type": "osptek-p4c5-ai-assistant",
+    "target": "esp32p4",
+    "builds": [
+        {
+            "name": "osptek-p4c5-onboard-audio",
+            "idf_version": ">=6.0",
+            "sdkconfig_append": [
+                "CONFIG_BOARD_TYPE_OSPTEK_ESP32_P4C5_AI_ASSISTANT=y",
+                "CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_ONBOARD=y",
+                "CONFIG_ESP32P4_REV_MIN_300=y",
+                "CONFIG_SLAVE_IDF_TARGET_ESP32C5=y",
+                "CONFIG_ESP_HOSTED_P4_DEV_BOARD_NONE=y",
+                "CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y",
+                "CONFIG_ESP_HOSTED_SDIO_4_BIT_BUS=y",
+                "CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y",
+                "CONFIG_ESP_HOSTED_SDIO_SLOT_1=y",
+                "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CMD_SLOT_1=19",
+                "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CLK_SLOT_1=18",
+                "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D0_SLOT_1=14",
+                "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D1_4BIT_BUS_SLOT_1=15",
+                "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D2_4BIT_BUS_SLOT_1=16",
+                "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D3_4BIT_BUS_SLOT_1=17",
+                "CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=54"
+            ]
+        },
+        {
+            "name": "osptek-p4c5-respeaker-audio",
+            "idf_version": ">=6.0",
+            "sdkconfig_append": [
+                "CONFIG_BOARD_TYPE_OSPTEK_ESP32_P4C5_AI_ASSISTANT=y",
+                "CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_RESPEAKER=y",
+                "CONFIG_ESP32P4_REV_MIN_300=y",
+                "CONFIG_SLAVE_IDF_TARGET_ESP32C5=y",
+                "CONFIG_ESP_HOSTED_P4_DEV_BOARD_NONE=y",
+                "CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y",
+                "CONFIG_ESP_HOSTED_SDIO_4_BIT_BUS=y",
+                "CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y",
+                "CONFIG_ESP_HOSTED_SDIO_SLOT_1=y",
+                "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CMD_SLOT_1=19",
+                "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CLK_SLOT_1=18",
+                "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D0_SLOT_1=14",
+                "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D1_4BIT_BUS_SLOT_1=15",
+                "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D2_4BIT_BUS_SLOT_1=16",
+                "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D3_4BIT_BUS_SLOT_1=17",
+                "CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=54"
+            ]
+        }
+    ]
+}

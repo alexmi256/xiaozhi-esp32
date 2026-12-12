@@ -1,0 +1,36 @@
+#ifndef _BOARD_CONFIG_H_
+#define _BOARD_CONFIG_H_
+
+#include <driver/gpio.h>
+#include <driver/i2c_types.h>
+
+// Buttons (active low; K2 via download-switch mux U10 when S1 = UP)
+#define BOOT_BUTTON_GPIO GPIO_NUM_35
+
+// Shared I2C bus (GPIO7 SDA / GPIO8 SCL)
+#define AUDIO_CODEC_I2C_PORT I2C_NUM_1
+#define AUDIO_CODEC_I2C_SDA_PIN GPIO_NUM_7
+#define AUDIO_CODEC_I2C_SCL_PIN GPIO_NUM_8
+
+#if CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_ONBOARD
+// Stage 1: On-board ES8311 codec (0x18) + NS4150B mono Class-D amp (GPIO53)
+#define AUDIO_INPUT_SAMPLE_RATE 24000
+#define AUDIO_OUTPUT_SAMPLE_RATE 24000
+
+#define AUDIO_I2S_GPIO_MCLK GPIO_NUM_13
+#define AUDIO_I2S_GPIO_BCLK GPIO_NUM_12
+#define AUDIO_I2S_GPIO_WS GPIO_NUM_10
+#define AUDIO_I2S_GPIO_DOUT GPIO_NUM_9
+#define AUDIO_I2S_GPIO_DIN GPIO_NUM_11
+
+#define AUDIO_CODEC_PA_PIN GPIO_NUM_53
+#define AUDIO_CODEC_ES8311_ADDR ES8311_CODEC_DEFAULT_ADDR
+#elif CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_RESPEAKER
+// Stage 3 isolation profile: ES8311 (0x18), NS4150 (GPIO53), and I2S0 (GPIO9-13) are omitted.
+#define AUDIO_INPUT_SAMPLE_RATE 16000
+#define AUDIO_OUTPUT_SAMPLE_RATE 16000
+#else
+#error "Select an OSPTEK P4C5 audio profile"
+#endif
+
+#endif  // _BOARD_CONFIG_H_

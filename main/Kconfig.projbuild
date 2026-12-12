@@ -442,6 +442,9 @@ choice BOARD_TYPE
     config BOARD_TYPE_AI_VOX3
         bool "NullLab AI Vox V3"
         depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_OSPTEK_ESP32_P4C5_AI_ASSISTANT
+        bool "OSPTEK ESP32-P4C5 AI Assistant"
+        depends on IDF_TARGET_ESP32P4
     config BOARD_TYPE_OTTO_ROBOT
         bool "Otto Robot"
         depends on IDF_TARGET_ESP32S3
@@ -1266,5 +1269,20 @@ menu "TAIJIPAI_S3_CONFIG"
     help
         启动双声道
 endmenu
+
+choice OSPTEK_P4C5_AUDIO_PROFILE
+    depends on BOARD_TYPE_OSPTEK_ESP32_P4C5_AI_ASSISTANT
+    prompt "OSPTEK P4C5 Audio Profile"
+    default OSPTEK_P4C5_AUDIO_PROFILE_ONBOARD
+    help
+        Select the active audio path. Use ONBOARD for Stage 1 (ES8311 + NS4150),
+        or RESPEAKER for Stage 3 (compiles out ES8311/NS4150 to avoid 0x18 conflict).
+
+    config OSPTEK_P4C5_AUDIO_PROFILE_ONBOARD
+        bool "On-board ES8311 + NS4150 (Stage 1)"
+
+    config OSPTEK_P4C5_AUDIO_PROFILE_RESPEAKER
+        bool "reSpeaker XVF3800 + MAX98357A isolation profile (Stage 3)"
+endchoice
 
 endmenu

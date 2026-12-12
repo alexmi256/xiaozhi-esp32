@@ -6,6 +6,8 @@ import re
 import unittest
 from pathlib import Path
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("build", ROOT / "scripts/build.py")
@@ -525,6 +527,22 @@ class OsptekP4c5ConfigJsonTests(unittest.TestCase):
             "y",
         )
 
+    def test_variants_enable_boya_spi_flash_driver(self):
+        by_name = {
+            entry["name"]: entry for entry in self.cfg.get("builds", [])
+        }
+        self.assertEqual(set(by_name), {ONBOARD_VARIANT, RESPEAKER_VARIANT})
+        for variant_name in (ONBOARD_VARIANT, RESPEAKER_VARIANT):
+            with self.subTest(variant=variant_name):
+                assignments = build._sdkconfig_assignments(
+                    by_name[variant_name].get("sdkconfig_append", [])
+                )
+                self.assertEqual(
+                    assignments.get("CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP"),
+                    "y",
+                    f"{variant_name}: expected CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y",
+                )
+
     def test_esp_hosted_keys_exist_in_managed_component_kconfig(self):
         kconfig_path = ROOT / "managed_components/espressif__esp_hosted/Kconfig"
         if not kconfig_path.is_file():
@@ -612,6 +630,94 @@ class OsptekP4c5RegistrationTests(unittest.TestCase):
         self.assertRegex(
             cmake_text,
             rf"(?:if|elseif)\({BOARD_CONFIG_SYMBOL}\)\s+set\(BOARD_DIR\s+\"{re.escape(BOARD_REL_PATH)}\"\)",
+        )
+
+
+class OsptekP4c5ComponentManifestTests(unittest.TestCase):
+    @staticmethod
+    def _norm_expr(expr: str) -> str:
+        return re.sub(r"\s+", " ", expr.strip())
+
+    def test_idf_component_yml_pins_esp_hosted_only_for_osptek_p4c5(self):
+        manifest = yaml.safe_load(
+            (ROOT / "main/idf_component.yml").read_text(encoding="utf-8")
+        )
+        deps = manifest.get("dependencies", {})
+        self.assertIn("espressif/esp_hosted", deps)
+        esp_hosted = deps["espressif/esp_hosted"]
+        self.assertIsInstance(esp_hosted, dict)
+
+        # Top-level version and rules remain intact for esp32h2 and esp32p4.
+        self.assertEqual(esp_hosted.get("version"), "^2.12.11")
+        rules = esp_hosted.get("rules", [])
+        self.assertTrue(rules, "espressif/esp_hosted must keep rules")
+        rules_text = " ".join(
+            self._norm_expr(rule["if"])
+            for rule in rules
+            if isinstance(rule, dict) and isinstance(rule.get("if"), str)
+        )
+        self.assertIn("esp32h2", rules_text)
+        self.assertIn("esp32p4", rules_text)
+
+        matches = esp_hosted.get("matches", [])
+        self.assertIsInstance(matches, list)
+        self.assertGreaterEqual(
+            len(matches),
+            3,
+            "espressif/esp_hosted matches must retain esp32h2, non-OSPTEK esp32p4, and OSPTEK esp32p4",
+        )
+
+        top_version = esp_hosted["version"]
+        h2_entries = []
+        non_osptek_p4_entries = []
+        osptek_p4_entries = []
+
+        osptek_true = f"$CONFIG{{{KCONFIG_BOARD_SYMBOL}}} == True"
+        osptek_false = f"$CONFIG{{{KCONFIG_BOARD_SYMBOL}}} != True"
+
+        for entry in matches:
+            self.assertIsInstance(entry, dict)
+            cond = self._norm_expr(entry.get("if", ""))
+            eff_version = entry.get("version", top_version)
+            if "target == esp32h2" in cond and KCONFIG_BOARD_SYMBOL not in cond:
+                h2_entries.append((cond, eff_version))
+            elif "target == esp32p4" in cond and osptek_false in cond:
+                non_osptek_p4_entries.append((cond, eff_version))
+            elif "target == esp32p4" in cond and osptek_true in cond:
+                osptek_p4_entries.append((cond, eff_version, entry.get("version")))
+            elif "target == esp32p4" in cond:
+                self.fail(
+                    f"Unguarded target == esp32p4 match {cond!r} would override non-OSPTEK P4 boards"
+                )
+
+        self.assertEqual(
+            len(h2_entries),
+            1,
+            f"Expected single target == esp32h2 fallback in matches, got {matches}",
+        )
+        self.assertEqual(h2_entries[0][1], "^2.12.11")
+
+        self.assertEqual(
+            len(non_osptek_p4_entries),
+            1,
+            f"Expected single non-OSPTEK target == esp32p4 fallback in matches, got {matches}",
+        )
+        self.assertEqual(non_osptek_p4_entries[0][1], "^2.12.11")
+
+        self.assertEqual(
+            len(osptek_p4_entries),
+            1,
+            f"Expected single OSPTEK P4C5 override in matches, got {matches}",
+        )
+        explicit_osptek_version = osptek_p4_entries[0][2]
+        self.assertIsNotNone(
+            explicit_osptek_version,
+            "OSPTEK P4C5 matches entry must explicitly pin a 2.12.x (< 2.13.0) version",
+        )
+        self.assertRegex(
+            str(explicit_osptek_version).strip(),
+            r"^(?:~|==\s*)?2\.12\.(?:9|[1-9]\d+)$",
+            f"OSPTEK P4C5 esp_hosted version {explicit_osptek_version!r} must be pinned to 2.12.x (>=2.12.9, < 2.13.0)",
         )
 
 
@@ -775,6 +881,19 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             r"class\s+OsptekEsp32P4c5Board\s*:\s*public\s+WifiBoard\b",
         )
         self.assertIn("boot_button_(BOOT_BUTTON_GPIO)", active_text)
+        self.assertRegex(
+            active_text,
+            r"\bboot_button_\s*\.\s*OnClick\s*\(",
+        )
+        self.assertIn("kDeviceStateStarting", active_text)
+        self.assertRegex(
+            active_text,
+            r"\bapp\s*\.\s*ToggleChatState\s*\(\s*\)",
+        )
+        self.assertRegex(
+            active_text,
+            r"\bboot_button_\s*\.\s*OnLongPress\s*\(\s*\[[^\]]*\]\s*\([^)]*\)\s*\{[^}]*\bEnterWifiConfigMode\s*\(\s*\)\s*;[^}]*\}\s*\)",
+        )
         self.assertIn("DECLARE_BOARD(OsptekEsp32P4c5Board)", active_text)
         # NoDisplay / NoBacklight: must inherit Board::GetDisplay() / GetBacklight()
         self.assertNotRegex(

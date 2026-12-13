@@ -6,6 +6,7 @@
 #include "esp_lcd_touch_jd9366.h"
 #include "esp_video.h"
 #include "lcd_init_cmds.h"
+#include "power_save_timer.h"
 #include "wifi_board.h"
 
 #if CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_ONBOARD
@@ -28,6 +29,8 @@
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+
+#include <atomic>
 
 #define TAG "OsptekEsp32P4c5Board"
 
@@ -104,38 +107,24 @@ private:
         }
     }
 
-    static void OnTap(lv_event_t*) {
-        ESP_LOGI(TAG, "Touch tap: toggling chat state");
-        Application::GetInstance().ToggleChatState();
-    }
+    static void OnTap(lv_event_t* event);
 };
 
 using TouchReadDataFn = esp_err_t (*)(esp_lcd_touch_handle_t);
 static TouchReadDataFn jd9366_touch_read_data = nullptr;
 
-static esp_err_t ReadJd9366TouchDataForLvgl(esp_lcd_touch_handle_t touch) {
-    if (jd9366_touch_read_data == nullptr) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    esp_err_t err = jd9366_touch_read_data(touch);
-    if (err != ESP_OK) {
-        portENTER_CRITICAL(&touch->data.lock);
-        touch->data.points = 0;
-        portEXIT_CRITICAL(&touch->data.lock);
-
-        static int64_t last_warn_us = 0;
-        int64_t now_us = esp_timer_get_time();
-        if (now_us - last_warn_us >= 5000000) {
-            last_warn_us = now_us;
-            ESP_LOGW(TAG, "JD9366 touch read error (%s), discarding frame", esp_err_to_name(err));
-        }
-    }
-    return ESP_OK;
-}
+static esp_err_t ReadJd9366TouchDataForLvgl(esp_lcd_touch_handle_t touch);
 
 class OsptekEsp32P4c5Board : public WifiBoard {
 private:
+    enum class DisplaySleepState {
+        kAwake,
+        kDimmed,
+        kScreenOff,
+    };
+
+    static OsptekEsp32P4c5Board* s_instance_;
+
     i2c_master_bus_handle_t codec_i2c_bus_ = nullptr;
     esp_ldo_channel_handle_t dsi_phy_power_ = nullptr;
     esp_lcd_dsi_bus_handle_t dsi_bus_ = nullptr;
@@ -144,7 +133,13 @@ private:
     lv_indev_t* touch_indev_ = nullptr;
     LcdDisplay* display_ = nullptr;
     EspVideo* camera_ = nullptr;
+    PowerSaveTimer* power_save_timer_ = nullptr;
     Button boot_button_;
+    std::atomic<DisplaySleepState> display_sleep_state_{DisplaySleepState::kAwake};
+    std::atomic<int64_t> last_activity_us_{0};
+    std::atomic<uint32_t> activity_epoch_{0};
+    std::atomic<bool> wake_pending_{false};
+    std::atomic<bool> wake_tap_suppressed_{false};
 
     void InitializeI2cBus() {
         i2c_master_bus_config_t i2c_bus_config = {};
@@ -315,6 +310,7 @@ private:
 
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
+            NotifyActivityFromBackground();
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
@@ -322,17 +318,150 @@ private:
             }
             app.ToggleChatState();
         });
-        boot_button_.OnLongPress([this]() { EnterWifiConfigMode(); });
+        boot_button_.OnLongPress([this]() {
+            NotifyActivityFromBackground();
+            EnterWifiConfigMode();
+        });
+    }
+
+    void InitializePowerSaveTimer() {
+        power_save_timer_ =
+            new PowerSaveTimer(-1, DISPLAY_IDLE_DIM_SECONDS, DISPLAY_IDLE_OFF_SECONDS);
+        power_save_timer_->OnEnterSleepMode([this]() {
+            const uint32_t epoch = activity_epoch_.load(std::memory_order_acquire);
+            Application::GetInstance().Schedule([this, epoch]() {
+                if (epoch != activity_epoch_.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (!Application::GetInstance().CanEnterSleepMode()) {
+                    return;
+                }
+                if (display_sleep_state_.load(std::memory_order_relaxed) !=
+                    DisplaySleepState::kAwake) {
+                    return;
+                }
+                if (esp_timer_get_time() - last_activity_us_.load(std::memory_order_relaxed) <
+                    1000000) {
+                    return;
+                }
+                display_sleep_state_.store(DisplaySleepState::kDimmed, std::memory_order_release);
+                if (display_ != nullptr) {
+                    display_->SetPowerSaveMode(true);
+                }
+                auto* bl = GetBacklight();
+                if (bl->brightness() > DISPLAY_IDLE_DIM_BRIGHTNESS) {
+                    bl->SetBrightness(DISPLAY_IDLE_DIM_BRIGHTNESS);
+                }
+            });
+        });
+        power_save_timer_->OnShutdownRequest([this]() {
+            const uint32_t epoch = activity_epoch_.load(std::memory_order_acquire);
+            Application::GetInstance().Schedule([this, epoch]() {
+                if (epoch != activity_epoch_.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (!Application::GetInstance().CanEnterSleepMode()) {
+                    return;
+                }
+                if (display_sleep_state_.load(std::memory_order_relaxed) ==
+                    DisplaySleepState::kScreenOff) {
+                    return;
+                }
+                if (esp_timer_get_time() - last_activity_us_.load(std::memory_order_relaxed) <
+                    1000000) {
+                    return;
+                }
+                display_sleep_state_.store(DisplaySleepState::kScreenOff,
+                                           std::memory_order_release);
+                GetBacklight()->SetBrightness(0);
+            });
+        });
+        power_save_timer_->OnExitSleepMode([this]() {
+            Application::GetInstance().Schedule([this]() { RestoreFromIdleSleep(); });
+        });
+        power_save_timer_->SetEnabled(true);
+    }
+
+    void RestoreFromIdleSleep() {
+        if (display_sleep_state_.load(std::memory_order_relaxed) == DisplaySleepState::kAwake) {
+            return;
+        }
+        display_sleep_state_.store(DisplaySleepState::kAwake, std::memory_order_release);
+        if (display_ != nullptr) {
+            display_->SetPowerSaveMode(false);
+        }
+        GetBacklight()->RestoreBrightness();
     }
 
 public:
     OsptekEsp32P4c5Board() : boot_button_(BOOT_BUTTON_GPIO) {
+        s_instance_ = this;
+        last_activity_us_.store(esp_timer_get_time(), std::memory_order_relaxed);
         InitializeI2cBus();
         InitializeLcd();
+        GetBacklight()->RestoreBrightness();
         InitializeTouch();
         InitializeCamera();
         InitializeButtons();
+        InitializePowerSaveTimer();
         ESP_LOGI(TAG, "Initialized OSPTEK ESP32-P4C5 board (SKU=%s)", BOARD_NAME);
+    }
+
+    ~OsptekEsp32P4c5Board() override {
+        if (power_save_timer_ != nullptr) {
+            delete power_save_timer_;
+            power_save_timer_ = nullptr;
+        }
+        if (s_instance_ == this) {
+            s_instance_ = nullptr;
+        }
+    }
+
+    bool IsScreenAsleep() const {
+        return display_sleep_state_.load(std::memory_order_acquire) ==
+               DisplaySleepState::kScreenOff;
+    }
+
+    void SetWakeTapSuppressed(bool suppressed) {
+        wake_tap_suppressed_.store(suppressed, std::memory_order_relaxed);
+    }
+
+    void RecordTouchHoldActivity() {
+        last_activity_us_.store(esp_timer_get_time(), std::memory_order_relaxed);
+    }
+
+    void NotifyActivityFromBackground() {
+        last_activity_us_.store(esp_timer_get_time(), std::memory_order_relaxed);
+        activity_epoch_.fetch_add(1, std::memory_order_acq_rel);
+        if (!wake_pending_.exchange(true, std::memory_order_acq_rel)) {
+            Application::GetInstance().Schedule([this]() {
+                wake_pending_.store(false, std::memory_order_release);
+                if (power_save_timer_ != nullptr) {
+                    power_save_timer_->WakeUp();
+                }
+                RestoreFromIdleSleep();
+            });
+        }
+    }
+
+    static OsptekEsp32P4c5Board* GetInstanceIfCreated() { return s_instance_; }
+
+    static bool ConsumeWakeTapSuppression() {
+        return s_instance_ != nullptr &&
+               s_instance_->wake_tap_suppressed_.exchange(false, std::memory_order_relaxed);
+    }
+
+    virtual Backlight* GetBacklight() override {
+        static PwmBacklight backlight(DISPLAY_BACKLIGHT_PIN, DISPLAY_BACKLIGHT_OUTPUT_INVERT,
+                                      DISPLAY_BACKLIGHT_PWM_FREQ_HZ);
+        return &backlight;
+    }
+
+    virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
+        if (level != PowerSaveLevel::LOW_POWER) {
+            NotifyActivityFromBackground();
+        }
+        WifiBoard::SetPowerSaveLevel(level);
     }
 
     virtual AudioCodec* GetAudioCodec() override {
@@ -352,5 +481,58 @@ public:
 
     virtual Camera* GetCamera() override { return camera_; }
 };
+
+OsptekEsp32P4c5Board* OsptekEsp32P4c5Board::s_instance_ = nullptr;
+
+void OsptekLcdDisplay::OnTap(lv_event_t*) {
+    if (OsptekEsp32P4c5Board::ConsumeWakeTapSuppression()) {
+        ESP_LOGI(TAG, "Touch wake from screen-off: ignoring chat toggle");
+        return;
+    }
+    ESP_LOGI(TAG, "Touch tap: toggling chat state");
+    Application::GetInstance().ToggleChatState();
+}
+
+static esp_err_t ReadJd9366TouchDataForLvgl(esp_lcd_touch_handle_t touch) {
+    if (jd9366_touch_read_data == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    esp_err_t err = jd9366_touch_read_data(touch);
+    if (err != ESP_OK) {
+        portENTER_CRITICAL(&touch->data.lock);
+        touch->data.points = 0;
+        portEXIT_CRITICAL(&touch->data.lock);
+
+        static int64_t last_warn_us = 0;
+        int64_t now_us = esp_timer_get_time();
+        if (now_us - last_warn_us >= 5000000) {
+            last_warn_us = now_us;
+            ESP_LOGW(TAG, "JD9366 touch read error (%s), discarding frame", esp_err_to_name(err));
+        }
+        return ESP_OK;
+    }
+
+    static bool was_pressed = false;
+    uint8_t points = 0;
+    portENTER_CRITICAL(&touch->data.lock);
+    points = touch->data.points;
+    portEXIT_CRITICAL(&touch->data.lock);
+
+    const bool pressed = (points > 0);
+    if (pressed && !was_pressed) {
+        if (auto* board = OsptekEsp32P4c5Board::GetInstanceIfCreated()) {
+            const bool asleep = board->IsScreenAsleep();
+            board->SetWakeTapSuppressed(asleep);
+            board->NotifyActivityFromBackground();
+        }
+    } else if (pressed && was_pressed) {
+        if (auto* board = OsptekEsp32P4c5Board::GetInstanceIfCreated()) {
+            board->RecordTouchHoldActivity();
+        }
+    }
+    was_pressed = pressed;
+    return ESP_OK;
+}
 
 DECLARE_BOARD(OsptekEsp32P4c5Board);

@@ -39,6 +39,16 @@
 #define MIPI_DSI_PHY_PWR_LDO_VOLTAGE_MV 2500
 #define DISPLAY_RESET_PIN GPIO_NUM_NC
 
+// Backlight (Adapter J3-1 LCD_BL -> P4C5 J4-31 GPIO20; SY7200 EN/PWM active-high, 25 kHz)
+#define DISPLAY_BACKLIGHT_PIN GPIO_NUM_20
+#define DISPLAY_BACKLIGHT_OUTPUT_INVERT false
+#define DISPLAY_BACKLIGHT_PWM_FREQ_HZ 25000
+
+// Idle power save (PowerSaveTimer: 60 s -> dim to 10%, 300 s -> screen off 0%; touch/DSI stay on)
+#define DISPLAY_IDLE_DIM_SECONDS 60
+#define DISPLAY_IDLE_OFF_SECONDS 300
+#define DISPLAY_IDLE_DIM_BRIGHTNESS 10
+
 // Touch (JD9366TC polled over shared I2C GPIO7/GPIO8; TP_INT/TP_RST unconnected in Stage 1)
 #define TOUCH_I2C_ADDR ESP_LCD_TOUCH_IO_I2C_JD9366_ADDRESS
 #define TOUCH_I2C_CLK_HZ 400000

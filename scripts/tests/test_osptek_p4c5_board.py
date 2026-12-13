@@ -770,6 +770,12 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             "MIPI_DSI_PHY_PWR_LDO_CHAN": "3",
             "MIPI_DSI_PHY_PWR_LDO_VOLTAGE_MV": "2500",
             "DISPLAY_RESET_PIN": "GPIO_NUM_NC",
+            "DISPLAY_BACKLIGHT_PIN": "GPIO_NUM_20",
+            "DISPLAY_BACKLIGHT_OUTPUT_INVERT": "false",
+            "DISPLAY_BACKLIGHT_PWM_FREQ_HZ": "25000",
+            "DISPLAY_IDLE_DIM_SECONDS": "60",
+            "DISPLAY_IDLE_OFF_SECONDS": "300",
+            "DISPLAY_IDLE_DIM_BRIGHTNESS": "10",
             "TOUCH_I2C_ADDR": "ESP_LCD_TOUCH_IO_I2C_JD9366_ADDRESS",
             "TOUCH_I2C_CLK_HZ": "400000",
             "TOUCH_RST_PIN": "GPIO_NUM_NC",
@@ -785,13 +791,13 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
                 f"config.h expected #define {macro} {value}",
             )
 
-        # Must not bleed Stage 2 Adapter J3 or Stage 3 XVF3800 pins
+        # Must not bleed unused Stage 2 Adapter J3 / GPIO23 or Stage 3 XVF3800 pins
         for forbidden in (
-            "GPIO_NUM_20",
             "GPIO_NUM_4",
             "GPIO_NUM_5",
             "GPIO_NUM_6",
             "GPIO_NUM_21",
+            "GPIO_NUM_23",
             "GPIO_NUM_27",
             "GPIO_NUM_28",
             "GPIO_NUM_29",
@@ -800,7 +806,7 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             self.assertNotRegex(
                 active_text,
                 rf"\b{re.escape(forbidden)}\b",
-                f"Stage 1.4 config.h leaked deferred pin {forbidden}",
+                f"Stage 2.1 config.h leaked forbidden pin {forbidden}",
             )
 
     def test_config_h_onboard_profile_defines_es8311_ns4150_i2s0_and_display_touch(self):
@@ -1083,20 +1089,64 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             r"virtual\s+Camera\s*\*\s*GetCamera\s*\(\s*\)\s*override\b",
         )
 
-        # NoBacklight: must inherit Board::GetBacklight()
-        self.assertNotRegex(
+        # Stage 2.1 PwmBacklight (GPIO20, 25 kHz) & PowerSaveTimer idle sleep/wake contracts
+        self.assertIn('#include "power_save_timer.h"', active_text)
+        self.assertRegex(
             active_text,
-            r"\bBacklight\s*\*\s*(?:OsptekEsp32P4c5Board::)?GetBacklight\s*\(",
+            r"virtual\s+Backlight\s*\*\s*GetBacklight\s*\(\s*\)\s*override\s*\{[^}]*"
+            r"static\s+PwmBacklight\s+backlight\s*\(\s*"
+            r"DISPLAY_BACKLIGHT_PIN\s*,\s*"
+            r"DISPLAY_BACKLIGHT_OUTPUT_INVERT\s*,\s*"
+            r"DISPLAY_BACKLIGHT_PWM_FREQ_HZ\s*\)\s*;\s*return\s+&backlight\s*;",
+        )
+        self.assertRegex(
+            active_text,
+            r"OsptekEsp32P4c5Board\s*\(\s*\)[^{]*\{[^}]*"
+            r"InitializeI2cBus\s*\(\s*\)\s*;[^}]*"
+            r"InitializeLcd\s*\(\s*\)\s*;[^}]*"
+            r"GetBacklight\s*\(\s*\)\s*->\s*RestoreBrightness\s*\(\s*\)\s*;[^}]*"
+            r"InitializeTouch\s*\(\s*\)\s*;[^}]*"
+            r"InitializePowerSaveTimer\s*\(\s*\)\s*;",
+        )
+        self.assertRegex(
+            active_text,
+            r"new\s+PowerSaveTimer\s*\(\s*-1\s*,\s*"
+            r"DISPLAY_IDLE_DIM_SECONDS\s*,\s*"
+            r"DISPLAY_IDLE_OFF_SECONDS\s*\)",
+        )
+        self.assertIn("power_save_timer_->SetEnabled(true);", active_text)
+        self.assertIn("DISPLAY_IDLE_DIM_BRIGHTNESS", active_text)
+        self.assertRegex(
+            active_text,
+            r"virtual\s+void\s+SetPowerSaveLevel\s*\(\s*PowerSaveLevel\s+level\s*\)\s*override\s*\{[^}]*"
+            r"if\s*\(\s*level\s*!=\s*PowerSaveLevel::LOW_POWER\s*\)\s*\{\s*"
+            r"NotifyActivityFromBackground\s*\(\s*\)\s*;\s*\}\s*"
+            r"WifiBoard::SetPowerSaveLevel\s*\(\s*level\s*\)\s*;",
+        )
+        self.assertRegex(
+            active_text,
+            r"bool\s+IsScreenAsleep\s*\(\s*\)\s*const\s*\{[^}]*"
+            r"display_sleep_state_\.load\([^)]*\)\s*==\s*DisplaySleepState::kScreenOff\s*;",
         )
         self.assertNotRegex(
             active_text,
-            r"\bGetBacklight\s*\([^)]*\)\s*(?:const\s*)?override\b",
+            r"IsScreenAsleep\s*\([^)]*\)[^{]*\{[^}]*brightness\s*\(\s*\)",
+        )
+        self.assertRegex(
+            active_text,
+            r"void\s+OsptekLcdDisplay::OnTap\s*\([^)]*\)\s*\{[^}]*"
+            r"OsptekEsp32P4c5Board::ConsumeWakeTapSuppression\s*\(\s*\)",
+        )
+        self.assertIn("GetBacklight()->SetBrightness(0);", active_text)
+        self.assertNotIn("esp_lcd_panel_disp_sleep", active_text)
+        self.assertNotRegex(
+            active_text,
+            r"esp_lcd_panel_disp_on_off\s*\([^,]+,\s*false\s*\)",
         )
 
-        # No Stage 2 Adapter J3 backlight/reset/TE or Stage 3 XVF3800 bleed
+        # No unused Stage 2 Adapter J3 / GPIO23 or Stage 3 XVF3800 bleed
         for deferred_pattern in (
-            r"\bPwmBacklight\b",
-            r"\bGPIO_NUM_(?:4|5|6|20|21)\b",
+            r"\bGPIO_NUM_(?:4|5|6|21|23)\b",
             r"\bXvf3800AudioCodec\b",
             r"\bXVF3800\b",
             r"\bI2S_NUM_1\b",
@@ -1106,7 +1156,7 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             self.assertNotRegex(
                 active_text,
                 deferred_pattern,
-                f"Stage 1.4 board .cc leaked deferred symbol {deferred_pattern}",
+                f"Stage 2.1 board .cc leaked deferred symbol {deferred_pattern}",
             )
 
 

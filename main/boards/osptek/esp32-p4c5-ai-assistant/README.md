@@ -12,10 +12,12 @@ Custom board implementation for the OSPTEK ESP32-P4C5 development board (`ESP32-
   - `SLAVE_RESET` (`C5CHIP_PU`): `GPIO54`
 - **Button:** `BOOT` (`K2` via `U10` mux when `S1` = UP) on `GPIO35` (active low)
 - **Shared I2C Bus (`I2C_NUM_1`):** `SDA = GPIO7`, `SCL = GPIO8`
-- **Display & Touch (Stage 1.3):**
+- **Display & Touch (Stage 1.3 + Stage 2.1):**
   - 10.1" `JD9366TC` MIPI-DSI panel (`800×1280` physical panel rotated via `LV_DISPLAY_ROTATION_90` to `1280×800` logical landscape, RGB565, 2 DSI lanes @ 1500 Mbps, 76 MHz DPI clock, DPHY LDO ch3 @ 2500 mV, IDF 6 DMA2D enabled) via fixed FFC/FPC cables (`LCD 45P → Adapter J1`, `Adapter J2 → P4C5 J6`).
   - Polled `JD9366TC` touch over shared `I2C_NUM_1` (`0x68`, 400 kHz, `TOUCH_INT_PIN = GPIO_NUM_NC`, `TOUCH_RST_PIN = GPIO_NUM_NC`, `DISPLAY_RESET_PIN = GPIO_NUM_NC`).
-  - Backlight remains permanently ON via adapter `R1` 10 kΩ pull-up (`NoBacklight`; Adapter `J3` is disconnected in Stage 1).
+  - Backlight PWM enabled on `GPIO20` (`Adapter J3-1` `LCD_BL` → `P4C5 J4-31`, `PwmBacklight`, non-inverted, `25 kHz` LEDC PWM driving `SY7200` `EN/PWM`; `0%` = off, `100%` = full brightness, `self.screen.set_brightness` MCP tool + NVS persistence).
+  - `PowerSaveTimer` idle lifecycle (`60 s` → dim to `10%` with `"sleepy"` emotion; `300 s` → screen off `0%` without `JD9366TC` panel sleep-in so polled `0x68` touch stays alive; wake via touch, `BOOT` button, or voice/notification `SetPowerSaveLevel`).
+  - `J3-2` (`TP_INT` / `GPIO21`), `J3-4` (`TE` / `GPIO4`), `J3-3` (`LCD_RST` / `GPIO5`), `J3-5` (`TP_RST` / `GPIO6`), and Adapter `J4` remain unconnected/unused, and backlight control remains on `GPIO20` (not `GPIO23`).
 - **Camera (Stage 1.4):**
   - Bundled SmartSens `SC2336` 2 MP 2-lane MIPI-CSI camera on P4C5 front `J1` (24P 0.5 mm FPC, zero jumper wires; dedicated on-board 24 MHz 1.8 V crystal oscillator `X1`).
   - SCCB shares `I2C_NUM_1` (`GPIO7` SDA / `GPIO8` SCL @ `100 kHz`, 7-bit address `0x30`, PID `0xCB3A`); `CSI_RST` (`GPIO26`) is driven strictly open-drain (`GPIO_MODE_OUTPUT_OD`, no internal pull-up/down) while `esp_video_init_csi_config_t` receives `reset_pin = GPIO_NUM_NC` and `pwdn_pin = GPIO_NUM_NC`.
@@ -44,10 +46,10 @@ Source ESP-IDF v6.x first, then build from `vendor/xiaozhi-esp32` using `scripts
 ```bash
 source /opt/esp-idf/export.sh
 
-# Stage 1 (on-board ES8311 + NS4150 + 10.1" JD9366TC display/touch + SC2336 camera)
+# Stage 2.1 (on-board ES8311 + NS4150 + 10.1" JD9366TC display/touch/backlight + SC2336 camera)
 python3 scripts/build.py osptek/esp32-p4c5-ai-assistant --name osptek-p4c5-onboard-audio
 
-# Stage 3 isolation scaffold (no ES8311 / NS4150 + 10.1" JD9366TC display/touch + SC2336 camera)
+# Stage 3 isolation scaffold (no ES8311 / NS4150 + 10.1" JD9366TC display/touch/backlight + SC2336 camera)
 python3 scripts/build.py osptek/esp32-p4c5-ai-assistant --name osptek-p4c5-respeaker-audio
 ```
 
@@ -62,7 +64,7 @@ idf.py -p /dev/ttyACM0 flash monitor
 ## Controls & Bring-Up
 
 - **Touch Interaction (`JD9366TC` @ `0x68`):**
-  - Tapping anywhere on the 1280×800 screen toggles the voice chat state (`ToggleChatState()`) in both `default` and `wechat` display styles.
+  - Tapping anywhere on the 1280×800 screen toggles the voice chat state (`ToggleChatState()`) in both `default` and `wechat` display styles; tapping while in idle screen-off (`0%`) wakes the backlight to the saved NVS brightness without toggling chat.
 - **Wi-Fi Provisioning & Re-Provisioning (`BOOT` / `GPIO35`):**
   - **Single click during startup** (`kDeviceStateStarting`) or **long press** (`OnLongPress` → `EnterWifiConfigMode()`) at any supported runtime state enters Wi-Fi configuration mode (`Xiaozhi-XXXX` SoftAP captive portal at `192.168.4.1`).
 - **Offline Audio Loopback (`AudioTesting`):**
@@ -73,6 +75,6 @@ idf.py -p /dev/ttyACM0 flash monitor
   - `GetCamera()` exposes `EspVideo` so `McpTools` registers `self.camera.take_photo` for XiaoZhi vision queries (`Capture()` preview on the 1280×800 LCD + `Explain()` JPEG upload).
   - `scripts/build.py` exposes `camera_hmirror` and `camera_vflip` build options (both `false` by default).
 
-## Current Stage Scope (Stage 1.4)
+## Current Stage Scope (Stage 2.1)
 
-This stage integrates the SmartSens `SC2336` 2-lane MIPI-CSI camera (`J1` 24P FPC, shared `I2C_NUM_1` `GPIO7`/`GPIO8` @ 100 kHz `0x30` PID `0xCB3A`, dedicated 24 MHz oscillator `X1`, open-drain `CSI_RST` on `GPIO26`, `1280×720` `RAW8` → ISP `UYVY`, `EspVideo` / `GetCamera()`) on top of the Stage 1.3 `JD9366TC` MIPI-DSI display (`800×1280` physical panel, `LV_DISPLAY_ROTATION_90` → `1280×800` logical landscape, DMA2D) and polled `0x68` touch (`OsptekLcdDisplay` + `lvgl_port_add_touch`) with `NoBacklight`, `BOOT` button (`GPIO35`), Wi-Fi (`WifiBoard` via `ESP-Hosted` v2.13.1 on ESP32-C5), WakeNet/AFE voice loop (`ES8311` + `NS4150` on `J9`), and isolated audio profile selection. Adapter `J3` backlight PWM / reset / TE wiring (#18) and `Xvf3800AudioCodec` (Stage 3) remain deferred to subsequent bring-up stages.
+This stage enables 25 kHz LEDC PWM backlight dimming and idle screen power management (`Adapter J3-1` `LCD_BL` → `P4C5 J4-31` `GPIO20`, `PwmBacklight` non-inverted, `self.screen.set_brightness` MCP tool with NVS persistence, and `PowerSaveTimer` `60 s` dim to `10%` / `300 s` screen off `0%` with touch, `BOOT` button, and voice/notification wake) on top of the Stage 1.4 `SC2336` camera (`J1` 24P FPC, shared `I2C_NUM_1` `GPIO7`/`GPIO8` @ 100 kHz `0x30`, dedicated 24 MHz oscillator `X1`, open-drain `CSI_RST` on `GPIO26`, `1280×720` `RAW8` → ISP `UYVY`, `EspVideo`), Stage 1.3 `JD9366TC` MIPI-DSI display (`800×1280` physical panel, `LV_DISPLAY_ROTATION_90` → `1280×800` logical landscape, DMA2D) and polled `0x68` touch (`OsptekLcdDisplay` + `lvgl_port_add_touch`), `BOOT` button (`GPIO35`), Wi-Fi (`WifiBoard` via `ESP-Hosted` v2.13.1 on ESP32-C5), WakeNet/AFE voice loop (`ES8311` + `NS4150` on `J9`), and isolated audio profile selection. Adapter `J3-2..5` (`TP_INT` / `TE` / `LCD_RST` / `TP_RST`), Adapter `J4`, and `Xvf3800AudioCodec` (Stage 3) remain deferred.

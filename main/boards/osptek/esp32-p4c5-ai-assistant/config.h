@@ -4,6 +4,8 @@
 #include <driver/gpio.h>
 #include <driver/i2c_types.h>
 
+#include "esp_lcd_touch_jd9366.h"
+
 // Buttons (active low; K2 via download-switch mux U10 when S1 = UP)
 #define BOOT_BUTTON_GPIO GPIO_NUM_35
 
@@ -11,6 +13,37 @@
 #define AUDIO_CODEC_I2C_PORT I2C_NUM_1
 #define AUDIO_CODEC_I2C_SDA_PIN GPIO_NUM_7
 #define AUDIO_CODEC_I2C_SCL_PIN GPIO_NUM_8
+
+// Display geometry & orientation (10.1" JD9366TC MIPI-DSI: 800x1280 physical panel,
+// LV_DISPLAY_ROTATION_90 -> 1280x800 logical landscape; touch x_max/y_max stay 800x1280)
+#define DISPLAY_WIDTH 800
+#define DISPLAY_HEIGHT 1280
+#define DISPLAY_OFFSET_X 0
+#define DISPLAY_OFFSET_Y 0
+#define DISPLAY_MIRROR_X false
+#define DISPLAY_MIRROR_Y false
+#define DISPLAY_SWAP_XY false
+#define DISPLAY_ROTATION_DEGREES 90
+
+// MIPI-DSI & DPI timing
+#define LCD_MIPI_DSI_LANE_NUM 2
+#define LCD_MIPI_DSI_LANE_BITRATE_MBPS 1500
+#define LCD_DPI_CLOCK_FREQ_MHZ 76
+#define LCD_HSYNC_PULSE_WIDTH 8
+#define LCD_HSYNC_BACK_PORCH 28
+#define LCD_HSYNC_FRONT_PORCH 40
+#define LCD_VSYNC_PULSE_WIDTH 8
+#define LCD_VSYNC_BACK_PORCH 20
+#define LCD_VSYNC_FRONT_PORCH 140
+#define MIPI_DSI_PHY_PWR_LDO_CHAN 3
+#define MIPI_DSI_PHY_PWR_LDO_VOLTAGE_MV 2500
+#define DISPLAY_RESET_PIN GPIO_NUM_NC
+
+// Touch (JD9366TC polled over shared I2C GPIO7/GPIO8; TP_INT/TP_RST unconnected in Stage 1)
+#define TOUCH_I2C_ADDR ESP_LCD_TOUCH_IO_I2C_JD9366_ADDRESS
+#define TOUCH_I2C_CLK_HZ 400000
+#define TOUCH_RST_PIN GPIO_NUM_NC
+#define TOUCH_INT_PIN GPIO_NUM_NC
 
 #if CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_ONBOARD
 // Stage 1: On-board ES8311 codec (0x18) + NS4150B mono Class-D amp (GPIO53)

@@ -123,7 +123,7 @@ class _CppExprParser:
     """Minimal recursive-descent evaluator for C preprocessor #if expressions."""
 
     _TOKEN_RE = re.compile(
-        r"\s*(defined\b|&&|\|\||==|!=|<=|>=|<<|>>|[()!~+\-*/%<>]|[A-Za-z_][A-Za-z0-9_]*|0[xX][0-9A-Fa-f]+|\d+)"
+        r"\s*(defined\b|&&|\|\||==|!=|<=|>=|<<|>>|[(),!~+\-*/%<>]|[A-Za-z_][A-Za-z0-9_]*|0[xX][0-9A-Fa-f]+|\d+)"
     )
 
     def __init__(self, expr: str, macros: dict[str, int]) -> None:
@@ -231,6 +231,15 @@ class _CppExprParser:
             self._consume(")")
             return val
         tok = self._consume()
+        if tok == "ESP_IDF_VERSION_VAL" and self._peek() == "(":
+            self._consume("(")
+            major = self._parse_or()
+            self._consume(",")
+            minor = self._parse_or()
+            self._consume(",")
+            patch = self._parse_or()
+            self._consume(")")
+            return (major << 16) | (minor << 8) | patch
         if re.fullmatch(r"0[xX][0-9A-Fa-f]+|\d+", tok):
             return int(tok, 0)
         return int(self.macros.get(tok, 0))
@@ -334,6 +343,11 @@ class OsptekP4c5BoardDiscoveryTests(unittest.TestCase):
         for filename in (
             "config.h",
             "config.json",
+            "esp_lcd_jd9366.c",
+            "esp_lcd_jd9366.h",
+            "esp_lcd_touch_jd9366.c",
+            "esp_lcd_touch_jd9366.h",
+            "lcd_init_cmds.h",
             "osptek_esp32_p4c5_board.cc",
             "README.md",
         ):
@@ -373,10 +387,16 @@ class OsptekP4c5BoardDiscoveryTests(unittest.TestCase):
                     )
                     self.assertTrue(variant["wake_word_supported"])
                     self.assertIsInstance(variant["build_options"], list)
-                    option_keys = {opt["key"] for opt in variant["build_options"]}
-                    self.assertNotIn("display_model", option_keys)
-                    self.assertNotIn("display_style", option_keys)
-                    self.assertNotIn("wifi_provisioning", option_keys)
+                    options_by_key = {opt["key"]: opt for opt in variant["build_options"]}
+                    self.assertNotIn("display_model", options_by_key)
+                    self.assertIn("display_style", options_by_key)
+                    self.assertIn("multiline_chat", options_by_key)
+                    self.assertEqual(options_by_key["display_style"]["default"], "default")
+                    self.assertEqual(
+                        [c["value"] for c in options_by_key["display_style"]["choices"]],
+                        ["default", "wechat"],
+                    )
+                    self.assertNotIn("wifi_provisioning", options_by_key)
 
     def test_collect_variants_respects_idf_version_lower_bound(self):
         idf5_variants = build._collect_variants(idf_version=(5, 5, 4))
@@ -414,6 +434,16 @@ class OsptekP4c5BoardDiscoveryTests(unittest.TestCase):
             {v["full_name"] for v in osptek_variants},
             {ONBOARD_VARIANT, RESPEAKER_VARIANT},
         )
+        for variant in osptek_variants:
+            with self.subTest(variant=variant["name"]):
+                options_by_key = {
+                    opt["key"]: opt for opt in variant.get("build_options", [])
+                }
+                self.assertIn("display_style", options_by_key)
+                self.assertEqual(
+                    [c["value"] for c in options_by_key["display_style"]["choices"]],
+                    ["default", "wechat"],
+                )
 
     def test_change_selection_targets_osptek_board(self):
         variants = build._collect_variants(idf_version=(6, 1, 1))
@@ -448,6 +478,8 @@ class OsptekP4c5ConfigJsonTests(unittest.TestCase):
         required_common = {
             "CONFIG_BOARD_TYPE_OSPTEK_ESP32_P4C5_AI_ASSISTANT": "y",
             "CONFIG_ESP32P4_REV_MIN_300": "y",
+            "CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL": "0",
+            "CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM": "y",
             "CONFIG_SLAVE_IDF_TARGET_ESP32C5": "y",
             "CONFIG_ESP_HOSTED_P4_DEV_BOARD_NONE": "y",
             "CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE": "y",
@@ -486,12 +518,13 @@ class OsptekP4c5ConfigJsonTests(unittest.TestCase):
                 self.assertNotIn("CONFIG_ESPTOOLPY_FLASHSIZE_16MB", assignments)
                 self.assertNotIn("CONFIG_PARTITION_TABLE_CUSTOM_FILENAME", assignments)
 
-                # Must not hardcode language or wake-word choices
+                # Must not hardcode language, wake-word, or deferred Stage 1.4 camera choices
                 for key in assignments:
                     self.assertFalse(
                         key.startswith("CONFIG_LANGUAGE_")
                         or key.startswith("CONFIG_SR_WN_")
                         or key.startswith("CONFIG_CUSTOM_WAKE_WORD")
+                        or key.startswith("CONFIG_CAMERA_")
                         or key in {
                             "CONFIG_USE_ESP_WAKE_WORD",
                             "CONFIG_USE_AFE_WAKE_WORD",
@@ -620,37 +653,114 @@ class OsptekP4c5RegistrationTests(unittest.TestCase):
         )
 
         # Verify CMakeLists.txt maps BOARD_TYPE to osptek/esp32-p4c5-ai-assistant
+        # and configures 800x1280 30_4 fonts + noto-color-emoji_64
         self.assertTrue(build._board_type_exists(BOARD_REL_PATH))
         self.assertEqual(
             build._find_board_config_candidates(BOARD_REL_PATH),
             [BOARD_CONFIG_SYMBOL],
         )
-        self.assertRegex(
+        cmake_block_match = re.search(
+            rf"(?:if|elseif)\({BOARD_CONFIG_SYMBOL}\)\s*(.*?)\s*(?:elseif\(|endif\()",
             cmake_text,
-            rf"(?:if|elseif)\({BOARD_CONFIG_SYMBOL}\)\s+set\(BOARD_DIR\s+\"{re.escape(BOARD_REL_PATH)}\"\)",
+            re.DOTALL,
         )
+        self.assertIsNotNone(cmake_block_match)
+        assert cmake_block_match is not None
+        cmake_block = cmake_block_match.group(1)
+        self.assertIn(f'set(BOARD_DIR "{BOARD_REL_PATH}")', cmake_block)
+        self.assertIn("set(BUILTIN_TEXT_FONT font_noto_sans_basic_30_4)", cmake_block)
+        self.assertIn("set(BUILTIN_ICON_FONT font_material_symbols_30_4)", cmake_block)
+        self.assertIn("set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)", cmake_block)
 
 
 class OsptekP4c5SourceIsolationTests(unittest.TestCase):
+    IDF6_MACROS = {
+        "ESP_IDF_VERSION": (6 << 16) | (1 << 8),
+        "DISPLAY_ROTATION_DEGREES": 90,
+    }
+
     def setUp(self):
         self.config_h = (BOARD_DIR / "config.h").read_text(encoding="utf-8")
         self.board_cc = (
             BOARD_DIR / "osptek_esp32_p4c5_board.cc"
         ).read_text(encoding="utf-8")
+        self.jd9366_c = (BOARD_DIR / "esp_lcd_jd9366.c").read_text(encoding="utf-8")
+        self.touch_jd9366_h = (
+            BOARD_DIR / "esp_lcd_touch_jd9366.h"
+        ).read_text(encoding="utf-8")
+        self.lcd_init_cmds_h = (
+            BOARD_DIR / "lcd_init_cmds.h"
+        ).read_text(encoding="utf-8")
 
-    def test_config_h_onboard_profile_defines_es8311_ns4150_i2s0_and_boot_button(self):
+    def _assert_common_config_h_display_touch(self, defines: dict[str, str], active_text: str) -> None:
+        expected_common = {
+            "BOOT_BUTTON_GPIO": "GPIO_NUM_35",
+            "AUDIO_CODEC_I2C_PORT": "I2C_NUM_1",
+            "AUDIO_CODEC_I2C_SDA_PIN": "GPIO_NUM_7",
+            "AUDIO_CODEC_I2C_SCL_PIN": "GPIO_NUM_8",
+            "DISPLAY_WIDTH": "800",
+            "DISPLAY_HEIGHT": "1280",
+            "DISPLAY_OFFSET_X": "0",
+            "DISPLAY_OFFSET_Y": "0",
+            "DISPLAY_MIRROR_X": "false",
+            "DISPLAY_MIRROR_Y": "false",
+            "DISPLAY_SWAP_XY": "false",
+            "DISPLAY_ROTATION_DEGREES": "90",
+            "LCD_MIPI_DSI_LANE_NUM": "2",
+            "LCD_MIPI_DSI_LANE_BITRATE_MBPS": "1500",
+            "LCD_DPI_CLOCK_FREQ_MHZ": "76",
+            "LCD_HSYNC_PULSE_WIDTH": "8",
+            "LCD_HSYNC_BACK_PORCH": "28",
+            "LCD_HSYNC_FRONT_PORCH": "40",
+            "LCD_VSYNC_PULSE_WIDTH": "8",
+            "LCD_VSYNC_BACK_PORCH": "20",
+            "LCD_VSYNC_FRONT_PORCH": "140",
+            "MIPI_DSI_PHY_PWR_LDO_CHAN": "3",
+            "MIPI_DSI_PHY_PWR_LDO_VOLTAGE_MV": "2500",
+            "DISPLAY_RESET_PIN": "GPIO_NUM_NC",
+            "TOUCH_I2C_ADDR": "ESP_LCD_TOUCH_IO_I2C_JD9366_ADDRESS",
+            "TOUCH_I2C_CLK_HZ": "400000",
+            "TOUCH_RST_PIN": "GPIO_NUM_NC",
+            "TOUCH_INT_PIN": "GPIO_NUM_NC",
+        }
+        for macro, value in expected_common.items():
+            self.assertEqual(
+                defines.get(macro),
+                value,
+                f"config.h expected #define {macro} {value}",
+            )
+
+        # Must not bleed Stage 1.4 camera, Stage 2 Adapter J3, or Stage 3 XVF3800 pins
+        for forbidden in (
+            "GPIO_NUM_26",
+            "GPIO_NUM_20",
+            "GPIO_NUM_4",
+            "GPIO_NUM_5",
+            "GPIO_NUM_6",
+            "GPIO_NUM_21",
+            "GPIO_NUM_27",
+            "GPIO_NUM_28",
+            "GPIO_NUM_29",
+            "GPIO_NUM_30",
+        ):
+            self.assertNotRegex(
+                active_text,
+                rf"\b{re.escape(forbidden)}\b",
+                f"Stage 1.3 config.h leaked deferred pin {forbidden}",
+            )
+
+    def test_config_h_onboard_profile_defines_es8311_ns4150_i2s0_and_display_touch(self):
         active_lines, errors = _eval_cpp_source(
             self.config_h,
             {"CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_ONBOARD": 1},
         )
         self.assertEqual(errors, [])
         defines = _extract_c_defines(active_lines)
+        active_text = "\n".join(active_lines)
+
+        self._assert_common_config_h_display_touch(defines, active_text)
 
         expected = {
-            "BOOT_BUTTON_GPIO": "GPIO_NUM_35",
-            "AUDIO_CODEC_I2C_PORT": "I2C_NUM_1",
-            "AUDIO_CODEC_I2C_SDA_PIN": "GPIO_NUM_7",
-            "AUDIO_CODEC_I2C_SCL_PIN": "GPIO_NUM_8",
             "AUDIO_INPUT_SAMPLE_RATE": "24000",
             "AUDIO_OUTPUT_SAMPLE_RATE": "24000",
             "AUDIO_I2S_GPIO_MCLK": "GPIO_NUM_13",
@@ -677,10 +787,7 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
         defines = _extract_c_defines(active_lines)
         active_text = "\n".join(active_lines)
 
-        self.assertEqual(defines.get("BOOT_BUTTON_GPIO"), "GPIO_NUM_35")
-        self.assertEqual(defines.get("AUDIO_CODEC_I2C_PORT"), "I2C_NUM_1")
-        self.assertEqual(defines.get("AUDIO_CODEC_I2C_SDA_PIN"), "GPIO_NUM_7")
-        self.assertEqual(defines.get("AUDIO_CODEC_I2C_SCL_PIN"), "GPIO_NUM_8")
+        self._assert_common_config_h_display_touch(defines, active_text)
         self.assertEqual(defines.get("AUDIO_INPUT_SAMPLE_RATE"), "16000")
         self.assertEqual(defines.get("AUDIO_OUTPUT_SAMPLE_RATE"), "16000")
 
@@ -715,10 +822,10 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             "config.h must emit #error when no OSPTEK P4C5 audio profile is selected",
         )
 
-    def test_board_cc_onboard_profile_uses_es8311_and_preserves_nodisplay(self):
+    def test_board_cc_onboard_profile_uses_es8311_and_stage13_display_touch(self):
         active_lines, errors = _eval_cpp_source(
             self.board_cc,
-            {"CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_ONBOARD": 1},
+            {"CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_ONBOARD": 1, **self.IDF6_MACROS},
         )
         self.assertEqual(errors, [])
         active_text = "\n".join(active_lines)
@@ -746,7 +853,7 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
     def test_board_cc_respeaker_profile_uses_dummy_codec_with_strict_isolation(self):
         active_lines, errors = _eval_cpp_source(
             self.board_cc,
-            {"CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_RESPEAKER": 1},
+            {"CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_RESPEAKER": 1, **self.IDF6_MACROS},
         )
         self.assertEqual(errors, [])
         active_text = "\n".join(active_lines)
@@ -754,6 +861,8 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
         self.assertIn('#include "codecs/dummy_audio_codec.h"', active_text)
         self.assertIn("DummyAudioCodec", active_text)
 
+        # Shared I2C bus (GPIO7/GPIO8) is initialized in RESPEAKER for polled touch (0x68),
+        # while ES8311 (0x18), NS4150 (GPIO53), and I2S0 (GPIO9-13) remain strictly excluded.
         forbidden_patterns = (
             r"es8311_audio_codec\.h",
             r"\bEs8311AudioCodec\b",
@@ -765,9 +874,6 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             r"\bI2S_NUM_0\b",
             r"\bAUDIO_I2S_GPIO_[A-Z]+\b",
             r"\bGPIO_NUM_(?:9|10|11|12|13)\b",
-            r"\bi2c_new_master_bus\b",
-            r"\bi2c_master_bus_handle_t\b",
-            r"driver/i2c_master\.h",
         )
         for pattern in forbidden_patterns:
             self.assertNotRegex(
@@ -779,11 +885,41 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
         self._assert_common_board_invariants(active_text)
 
     def test_board_cc_without_audio_profile_emits_preprocessor_error(self):
-        _, errors = _eval_cpp_source(self.board_cc, {})
+        _, errors = _eval_cpp_source(self.board_cc, self.IDF6_MACROS)
         self.assertTrue(
             errors,
             "osptek_esp32_p4c5_board.cc must emit #error when no OSPTEK P4C5 audio profile is selected",
         )
+
+    def test_jd9366_drivers_and_board_sources_preserve_hardware_safety_invariants(self):
+        # Touch I2C address must be 0x68 (not 0x5A)
+        touch_h_lines, errors = _eval_cpp_source(self.touch_jd9366_h, {})
+        self.assertEqual(errors, [])
+        touch_defines = _extract_c_defines(touch_h_lines)
+        self.assertEqual(
+            touch_defines.get("ESP_LCD_TOUCH_IO_I2C_JD9366_ADDRESS"),
+            "(0x68)",
+        )
+
+        # SWRESET (0x01 / LCD_CMD_SWRESET) must stay commented out in esp_lcd_jd9366.c
+        self.assertIn("SPDX-License-Identifier: Apache-2.0", self.jd9366_c)
+        jd9366_active_text = "\n".join(_eval_cpp_source(self.jd9366_c, {"SOC_MIPI_DSI_SUPPORTED": 1})[0])
+        self.assertNotIn("LCD_CMD_SWRESET", jd9366_active_text)
+        self.assertIn("// ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, LCD_CMD_SWRESET", self.jd9366_c)
+
+        # Explicit lcd_init_cmds must define 0-byte DCS commands for 0x11 and 0x29
+        self.assertIn("lcd_init_cmds[]", self.lcd_init_cmds_h)
+        self.assertIn("lcd_init_cmds_size", self.lcd_init_cmds_h)
+        self.assertRegex(self.lcd_init_cmds_h, r"\{0x11,\s*NULL,\s*0,")
+        self.assertRegex(self.lcd_init_cmds_h, r"\{0x29,\s*NULL,\s*0,")
+
+        # Never call i2c_master_probe anywhere in the board sources
+        for path in sorted(BOARD_DIR.glob("*.[ch]*")):
+            self.assertNotIn(
+                "i2c_master_probe",
+                path.read_text(encoding="utf-8"),
+                f"{path.name} must not use i2c_master_probe",
+            )
 
     def _assert_common_board_invariants(self, active_text: str) -> None:
         self.assertRegex(
@@ -805,21 +941,106 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             r"\bboot_button_\s*\.\s*OnLongPress\s*\(\s*\[[^\]]*\]\s*\([^)]*\)\s*\{[^}]*\bEnterWifiConfigMode\s*\(\s*\)\s*;[^}]*\}\s*\)",
         )
         self.assertIn("DECLARE_BOARD(OsptekEsp32P4c5Board)", active_text)
-        # NoDisplay / NoBacklight: must inherit Board::GetDisplay() / GetBacklight()
-        self.assertNotRegex(
+
+        # Shared I2C bus (I2C_NUM_1, GPIO7/8) for polled touch (and optional ES8311)
+        self.assertIn("InitializeI2cBus()", active_text)
+        self.assertIn("i2c_new_master_bus", active_text)
+        self.assertIn("AUDIO_CODEC_I2C_PORT", active_text)
+        self.assertIn("AUDIO_CODEC_I2C_SDA_PIN", active_text)
+        self.assertIn("AUDIO_CODEC_I2C_SCL_PIN", active_text)
+        self.assertNotIn("i2c_master_probe", active_text)
+
+        # Stage 1.3 JD9366TC MIPI-DSI display & polled touch contracts
+        self.assertRegex(
             active_text,
-            r"\bDisplay\s*\*\s*(?:OsptekEsp32P4c5Board::)?GetDisplay\s*\(",
+            r"class\s+OsptekLcdDisplay\s*:\s*public\s+MipiLcdDisplay\b",
         )
+        self.assertIn("if (display_ != nullptr && Lock(0))", active_text)
+        self.assertIn(
+            "lv_display_set_rotation(display_, LV_DISPLAY_ROTATION_90);",
+            active_text,
+        )
+        self.assertIn("width_ = DISPLAY_HEIGHT;", active_text)
+        self.assertIn("height_ = DISPLAY_WIDTH;", active_text)
+        self.assertIn("Unlock();", active_text)
+        self.assertNotIn("LV_DISPLAY_ROTATION_180", active_text)
+        self.assertNotIn("LV_DISPLAY_ROTATION_270", active_text)
+        self.assertIn("MipiLcdDisplay::SetupUI();", active_text)
+        self.assertIn("LV_OBJ_FLAG_CLICKABLE", active_text)
+        self.assertIn("LV_EVENT_CLICKED", active_text)
+        self.assertIn("LV_EVENT_CHILD_CREATED", active_text)
+        self.assertIn("LV_OBJ_FLAG_EVENT_BUBBLE", active_text)
+        for overlay_member in (
+            "emoji_box_",
+            "top_bar_",
+            "status_bar_",
+            "bottom_bar_",
+            "low_battery_popup_",
+        ):
+            self.assertIn(overlay_member, active_text)
+        self.assertIn("lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE)", active_text)
+        self.assertIn("Application::GetInstance().ToggleChatState()", active_text)
+
+        self.assertIn("InitializeLcd()", active_text)
+        self.assertIn("esp_ldo_acquire_channel", active_text)
+        self.assertIn("esp_lcd_new_dsi_bus", active_text)
+        self.assertIn("esp_lcd_new_panel_io_dbi", active_text)
+        self.assertIn("LCD_COLOR_FMT_RGB565", active_text)
+        self.assertIn("vendor_config.init_cmds = lcd_init_cmds;", active_text)
+        self.assertIn("vendor_config.init_cmds_size = lcd_init_cmds_size;", active_text)
+        self.assertIn("panel_config.reset_gpio_num = DISPLAY_RESET_PIN;", active_text)
+        self.assertIn("esp_lcd_new_panel_jd9366", active_text)
+        self.assertIn("esp_lcd_dpi_panel_enable_dma2d(panel)", active_text)
+        self.assertIn("esp_lcd_panel_reset(panel)", active_text)
+        self.assertIn("esp_lcd_panel_init(panel)", active_text)
+        self.assertIn("esp_lcd_panel_disp_on_off(panel, true)", active_text)
+        self.assertIn("new OsptekLcdDisplay(panel_io, panel)", active_text)
+
+        self.assertIn("InitializeTouch()", active_text)
+        self.assertIn("TOUCH_I2C_ADDR", active_text)
+        self.assertIn("TOUCH_I2C_CLK_HZ", active_text)
+        self.assertIn("TOUCH_RST_PIN", active_text)
+        self.assertIn("TOUCH_INT_PIN", active_text)
+        self.assertIn("esp_lcd_new_panel_io_i2c(codec_i2c_bus_", active_text)
+        self.assertIn("esp_lcd_touch_new_i2c_jd9366", active_text)
+        self.assertIn("lvgl_port_add_touch", active_text)
+        self.assertIn("touch->data.points = 0;", active_text)
+
+        self.assertRegex(
+            active_text,
+            r"virtual\s+Display\s*\*\s*GetDisplay\s*\(\s*\)\s*override\b",
+        )
+
+        # NoBacklight: must inherit Board::GetBacklight()
         self.assertNotRegex(
             active_text,
             r"\bBacklight\s*\*\s*(?:OsptekEsp32P4c5Board::)?GetBacklight\s*\(",
         )
         self.assertNotRegex(
             active_text,
-            r"\bGet(?:Display|Backlight)\s*\([^)]*\)\s*(?:const\s*)?override\b",
+            r"\bGetBacklight\s*\([^)]*\)\s*(?:const\s*)?override\b",
         )
-        # Must not perform blind I2C probing on shared GPIO7/GPIO8 bus
-        self.assertNotIn("i2c_master_probe", active_text)
+
+        # No Stage 1.4 camera, Stage 2 Adapter J3 backlight/reset/TE, or Stage 3 XVF3800 bleed
+        for deferred_pattern in (
+            r"\bSC2336\b",
+            r"\bEspVideo\b",
+            r"\bGetCamera\b",
+            r"\bInitializeCamera\b",
+            r"\bGPIO_NUM_26\b",
+            r"\bPwmBacklight\b",
+            r"\bGPIO_NUM_20\b",
+            r"\bXvf3800AudioCodec\b",
+            r"\bXVF3800\b",
+            r"\bI2S_NUM_1\b",
+            r"\b0x2[Cc]\b",
+            r"\bGPIO_NUM_(?:27|28|29|30)\b",
+        ):
+            self.assertNotRegex(
+                active_text,
+                deferred_pattern,
+                f"Stage 1.3 board .cc leaked deferred symbol {deferred_pattern}",
+            )
 
 
 if __name__ == "__main__":

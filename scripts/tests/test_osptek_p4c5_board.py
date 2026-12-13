@@ -397,6 +397,12 @@ class OsptekP4c5BoardDiscoveryTests(unittest.TestCase):
                         ["default", "wechat"],
                     )
                     self.assertNotIn("wifi_provisioning", options_by_key)
+                    self.assertIn("camera_hmirror", options_by_key)
+                    self.assertEqual(options_by_key["camera_hmirror"]["type"], "boolean")
+                    self.assertIs(options_by_key["camera_hmirror"]["default"], False)
+                    self.assertIn("camera_vflip", options_by_key)
+                    self.assertEqual(options_by_key["camera_vflip"]["type"], "boolean")
+                    self.assertIs(options_by_key["camera_vflip"]["default"], False)
 
     def test_collect_variants_respects_idf_version_lower_bound(self):
         idf5_variants = build._collect_variants(idf_version=(5, 5, 4))
@@ -444,6 +450,12 @@ class OsptekP4c5BoardDiscoveryTests(unittest.TestCase):
                     [c["value"] for c in options_by_key["display_style"]["choices"]],
                     ["default", "wechat"],
                 )
+                self.assertIn("camera_hmirror", options_by_key)
+                self.assertEqual(options_by_key["camera_hmirror"]["type"], "boolean")
+                self.assertIs(options_by_key["camera_hmirror"]["default"], False)
+                self.assertIn("camera_vflip", options_by_key)
+                self.assertEqual(options_by_key["camera_vflip"]["type"], "boolean")
+                self.assertIs(options_by_key["camera_vflip"]["default"], False)
 
     def test_change_selection_targets_osptek_board(self):
         variants = build._collect_variants(idf_version=(6, 1, 1))
@@ -493,6 +505,10 @@ class OsptekP4c5ConfigJsonTests(unittest.TestCase):
             "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D2_4BIT_BUS_SLOT_1": "16",
             "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D3_4BIT_BUS_SLOT_1": "17",
             "CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE": "54",
+            "CONFIG_CAMERA_SC2336": "y",
+            "CONFIG_CAMERA_SC2336_AUTO_DETECT_MIPI_INTERFACE_SENSOR": "y",
+            "CONFIG_CAMERA_SC2336_MIPI_RAW8_1280X720_30FPS": "y",
+            "CONFIG_CAMERA_SC2336_MIPI_DEFAULT_FMT_RAW8_1280X720_30FPS": "y",
         }
 
         for variant_name, entry in by_name.items():
@@ -518,14 +534,18 @@ class OsptekP4c5ConfigJsonTests(unittest.TestCase):
                 self.assertNotIn("CONFIG_ESPTOOLPY_FLASHSIZE_16MB", assignments)
                 self.assertNotIn("CONFIG_PARTITION_TABLE_CUSTOM_FILENAME", assignments)
 
-                # Must not hardcode language, wake-word, or deferred Stage 1.4 camera choices
+                # Must not hardcode language, wake-word, wrong camera sensors,
+                # endianness swap, or image rotation choices
                 for key in assignments:
                     self.assertFalse(
                         key.startswith("CONFIG_LANGUAGE_")
                         or key.startswith("CONFIG_SR_WN_")
                         or key.startswith("CONFIG_CUSTOM_WAKE_WORD")
-                        or key.startswith("CONFIG_CAMERA_")
+                        or key.startswith("CONFIG_CAMERA_OV5647")
+                        or key.startswith("CONFIG_CAMERA_SC202CS")
                         or key in {
+                            "CONFIG_XIAOZHI_ENABLE_CAMERA_ENDIANNESS_SWAP",
+                            "CONFIG_XIAOZHI_ENABLE_ROTATE_CAMERA_IMAGE",
                             "CONFIG_USE_ESP_WAKE_WORD",
                             "CONFIG_USE_AFE_WAKE_WORD",
                             "CONFIG_USE_CUSTOM_WAKE_WORD",
@@ -598,6 +618,38 @@ class OsptekP4c5ConfigJsonTests(unittest.TestCase):
                         symbol,
                         defined_symbols,
                         f"{entry['name']}: {key} not found in {kconfig_path}",
+                    )
+
+    def test_camera_sc2336_keys_exist_in_managed_component_kconfig(self):
+        cam_sensor_dir = ROOT / "managed_components/espressif__esp_cam_sensor"
+        kconfig_paths = (
+            cam_sensor_dir / "Kconfig",
+            cam_sensor_dir / "sensors/sc2336/Kconfig.sc2336",
+        )
+        if not all(path.is_file() for path in kconfig_paths):
+            self.skipTest(
+                f"{cam_sensor_dir} not populated yet (run idf.py reconfigure)"
+            )
+        defined_symbols: set[str] = set()
+        for path in kconfig_paths:
+            defined_symbols.update(
+                re.findall(
+                    r"^\s*(?:menu)?config\s+([A-Za-z0-9_]+)\s*$",
+                    path.read_text(encoding="utf-8"),
+                    re.MULTILINE,
+                )
+            )
+        for entry in self.cfg.get("builds", []):
+            assignments = build._sdkconfig_assignments(
+                entry.get("sdkconfig_append", [])
+            )
+            for key in assignments:
+                if key.startswith("CONFIG_CAMERA_SC2336"):
+                    symbol = key.removeprefix("CONFIG_")
+                    self.assertIn(
+                        symbol,
+                        defined_symbols,
+                        f"{entry['name']}: {key} not found in {kconfig_paths}",
                     )
 
 
@@ -722,6 +774,9 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             "TOUCH_I2C_CLK_HZ": "400000",
             "TOUCH_RST_PIN": "GPIO_NUM_NC",
             "TOUCH_INT_PIN": "GPIO_NUM_NC",
+            "CAMERA_SCCB_CLK_HZ": "100000",
+            "CAMERA_RESET_PIN": "GPIO_NUM_26",
+            "CAMERA_PWDN_PIN": "GPIO_NUM_NC",
         }
         for macro, value in expected_common.items():
             self.assertEqual(
@@ -730,9 +785,8 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
                 f"config.h expected #define {macro} {value}",
             )
 
-        # Must not bleed Stage 1.4 camera, Stage 2 Adapter J3, or Stage 3 XVF3800 pins
+        # Must not bleed Stage 2 Adapter J3 or Stage 3 XVF3800 pins
         for forbidden in (
-            "GPIO_NUM_26",
             "GPIO_NUM_20",
             "GPIO_NUM_4",
             "GPIO_NUM_5",
@@ -746,7 +800,7 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             self.assertNotRegex(
                 active_text,
                 rf"\b{re.escape(forbidden)}\b",
-                f"Stage 1.3 config.h leaked deferred pin {forbidden}",
+                f"Stage 1.4 config.h leaked deferred pin {forbidden}",
             )
 
     def test_config_h_onboard_profile_defines_es8311_ns4150_i2s0_and_display_touch(self):
@@ -1011,6 +1065,24 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             r"virtual\s+Display\s*\*\s*GetDisplay\s*\(\s*\)\s*override\b",
         )
 
+        # Stage 1.4 SC2336 MIPI-CSI camera (EspVideo) contracts
+        self.assertIn('#include "esp_video.h"', active_text)
+        self.assertIn("InitializeCamera()", active_text)
+        self.assertIn("GPIO_MODE_OUTPUT_OD", active_text)
+        self.assertIn("GPIO_PULLUP_DISABLE", active_text)
+        self.assertIn("GPIO_PULLDOWN_DISABLE", active_text)
+        self.assertIn("CAMERA_RESET_PIN", active_text)
+        self.assertRegex(active_text, r"\.init_sccb\s*=\s*false\b")
+        self.assertRegex(active_text, r"\.i2c_handle\s*=\s*codec_i2c_bus_\b")
+        self.assertRegex(active_text, r"\.freq\s*=\s*CAMERA_SCCB_CLK_HZ\b")
+        self.assertRegex(active_text, r"\.reset_pin\s*=\s*GPIO_NUM_NC\b")
+        self.assertRegex(active_text, r"\.pwdn_pin\s*=\s*CAMERA_PWDN_PIN\b")
+        self.assertRegex(active_text, r"\bnew\s+EspVideo\b")
+        self.assertRegex(
+            active_text,
+            r"virtual\s+Camera\s*\*\s*GetCamera\s*\(\s*\)\s*override\b",
+        )
+
         # NoBacklight: must inherit Board::GetBacklight()
         self.assertNotRegex(
             active_text,
@@ -1021,15 +1093,10 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             r"\bGetBacklight\s*\([^)]*\)\s*(?:const\s*)?override\b",
         )
 
-        # No Stage 1.4 camera, Stage 2 Adapter J3 backlight/reset/TE, or Stage 3 XVF3800 bleed
+        # No Stage 2 Adapter J3 backlight/reset/TE or Stage 3 XVF3800 bleed
         for deferred_pattern in (
-            r"\bSC2336\b",
-            r"\bEspVideo\b",
-            r"\bGetCamera\b",
-            r"\bInitializeCamera\b",
-            r"\bGPIO_NUM_26\b",
             r"\bPwmBacklight\b",
-            r"\bGPIO_NUM_20\b",
+            r"\bGPIO_NUM_(?:4|5|6|20|21)\b",
             r"\bXvf3800AudioCodec\b",
             r"\bXVF3800\b",
             r"\bI2S_NUM_1\b",
@@ -1039,7 +1106,7 @@ class OsptekP4c5SourceIsolationTests(unittest.TestCase):
             self.assertNotRegex(
                 active_text,
                 deferred_pattern,
-                f"Stage 1.3 board .cc leaked deferred symbol {deferred_pattern}",
+                f"Stage 1.4 board .cc leaked deferred symbol {deferred_pattern}",
             )
 
 

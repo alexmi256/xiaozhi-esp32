@@ -1,6 +1,6 @@
 # OSPTEK ESP32-P4C5 AI Assistant
 
-Custom board implementation for the OSPTEK ESP32-P4C5 development board (`ESP32-P4NRW32X` rev v3.x + internal `ESP32-C5` Wi-Fi 6 co-processor) with the bundled 10.1" `JD9366TC` MIPI-DSI touch display.
+Custom board implementation for the OSPTEK ESP32-P4C5 development board (`ESP32-P4NRW32X` rev v3.x + internal `ESP32-C5` Wi-Fi 6 co-processor) with the bundled 10.1" `JD9366TC` MIPI-DSI touch display and `SC2336` MIPI-CSI camera.
 
 ## Hardware Summary
 
@@ -16,6 +16,10 @@ Custom board implementation for the OSPTEK ESP32-P4C5 development board (`ESP32-
   - 10.1" `JD9366TC` MIPI-DSI panel (`800×1280` physical panel rotated via `LV_DISPLAY_ROTATION_90` to `1280×800` logical landscape, RGB565, 2 DSI lanes @ 1500 Mbps, 76 MHz DPI clock, DPHY LDO ch3 @ 2500 mV, IDF 6 DMA2D enabled) via fixed FFC/FPC cables (`LCD 45P → Adapter J1`, `Adapter J2 → P4C5 J6`).
   - Polled `JD9366TC` touch over shared `I2C_NUM_1` (`0x68`, 400 kHz, `TOUCH_INT_PIN = GPIO_NUM_NC`, `TOUCH_RST_PIN = GPIO_NUM_NC`, `DISPLAY_RESET_PIN = GPIO_NUM_NC`).
   - Backlight remains permanently ON via adapter `R1` 10 kΩ pull-up (`NoBacklight`; Adapter `J3` is disconnected in Stage 1).
+- **Camera (Stage 1.4):**
+  - Bundled SmartSens `SC2336` 2 MP 2-lane MIPI-CSI camera on P4C5 front `J1` (24P 0.5 mm FPC, zero jumper wires; dedicated on-board 24 MHz 1.8 V crystal oscillator `X1`).
+  - SCCB shares `I2C_NUM_1` (`GPIO7` SDA / `GPIO8` SCL @ `100 kHz`, 7-bit address `0x30`, PID `0xCB3A`); `CSI_RST` (`GPIO26`) is driven strictly open-drain (`GPIO_MODE_OUTPUT_OD`, no internal pull-up/down) while `esp_video_init_csi_config_t` receives `reset_pin = GPIO_NUM_NC` and `pwdn_pin = GPIO_NUM_NC`.
+  - Streams `1280×720` `RAW8` @ 30 fps through the ESP32-P4 ISP pipeline as native `UYVY` via `EspVideo` (`GetCamera()`), keeping `CONFIG_XIAOZHI_ENABLE_CAMERA_ENDIANNESS_SWAP` disabled.
 - **SPI Flash, PSRAM & Co-processor Alignment:**
   - `CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y` is enabled in both variants for the carrier's 16 MB Boya NOR flash chip.
   - `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` and `CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y` are enabled in both variants so general small allocations and `ESP-Hosted` SDIO transport buffers prefer DMA-capable PSRAM, preserving internal SRAM for LVGL's 80 KB DSI DMA buffer, I2S DMA, and WakeNet/AFE.
@@ -30,7 +34,7 @@ Two mutually exclusive build variants isolate the Stage 1 on-board codec from th
    - `I2S0` duplex @ 24 kHz: `MCLK=GPIO13`, `BCLK=GPIO12`, `WS=GPIO10`, `DOUT=GPIO9`, `DIN=GPIO11`
 2. **`osptek-p4c5-respeaker-audio`** (`CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_RESPEAKER=y`)
    - Completely compiles out `Es8311AudioCodec`, `I2S0` (`GPIO9–13`), `NS4150` (`GPIO53`), and `0x18` I2C traffic.
-   - Enables `I2C_NUM_1` (`GPIO7`/`GPIO8`) solely for `JD9366TC` polled touch (`0x68`) alongside the `JD9366TC` MIPI-DSI display.
+   - Enables `I2C_NUM_1` (`GPIO7`/`GPIO8`) for `JD9366TC` polled touch (`0x68`) and `SC2336` camera SCCB (`0x30`) alongside the `JD9366TC` MIPI-DSI display.
    - Uses `DummyAudioCodec` at 16 kHz until Stage 3 (`Xvf3800AudioCodec` on `I2S_NUM_1`, `GPIO27–30`).
 
 ## Build & Flash
@@ -40,10 +44,10 @@ Source ESP-IDF v6.x first, then build from `vendor/xiaozhi-esp32` using `scripts
 ```bash
 source /opt/esp-idf/export.sh
 
-# Stage 1 (on-board ES8311 + NS4150 + 10.1" JD9366TC display/touch)
+# Stage 1 (on-board ES8311 + NS4150 + 10.1" JD9366TC display/touch + SC2336 camera)
 python3 scripts/build.py osptek/esp32-p4c5-ai-assistant --name osptek-p4c5-onboard-audio
 
-# Stage 3 isolation scaffold (no ES8311 / NS4150 + 10.1" JD9366TC display/touch)
+# Stage 3 isolation scaffold (no ES8311 / NS4150 + 10.1" JD9366TC display/touch + SC2336 camera)
 python3 scripts/build.py osptek/esp32-p4c5-ai-assistant --name osptek-p4c5-respeaker-audio
 ```
 
@@ -65,7 +69,10 @@ idf.py -p /dev/ttyACM0 flash monitor
   - While in Wi-Fi configuration mode (`kDeviceStateWifiConfiguring`), a **single click** on `BOOT` toggles `kDeviceStateAudioTesting` (`EnableAudioTesting(true/false)`), routing the on-board MEMS mic directly to the `J9` speaker for offline hardware verification.
 - **Conversation Toggle:**
   - Once connected and activated, a **single click** on `BOOT`, a screen tap, or the configured WakeNet wake word toggles/triggers the voice chat state.
+- **Camera & Vision (`SC2336` @ `0x30`):**
+  - `GetCamera()` exposes `EspVideo` so `McpTools` registers `self.camera.take_photo` for XiaoZhi vision queries (`Capture()` preview on the 1280×800 LCD + `Explain()` JPEG upload).
+  - `scripts/build.py` exposes `camera_hmirror` and `camera_vflip` build options (both `false` by default).
 
-## Current Stage Scope (Stage 1.3)
+## Current Stage Scope (Stage 1.4)
 
-This stage integrates the 10.1" `JD9366TC` MIPI-DSI display (`800×1280` physical panel, `LV_DISPLAY_ROTATION_90` → `1280×800` logical landscape, DMA2D) and polled `0x68` touch (`OsptekLcdDisplay` + `lvgl_port_add_touch`) with `NoBacklight`, `BOOT` button (`GPIO35`), Wi-Fi (`WifiBoard` via `ESP-Hosted` v2.13.1 on ESP32-C5), WakeNet/AFE voice loop (`ES8311` + `NS4150` on `J9`), and isolated audio profile selection. SC2336 MIPI-CSI camera (#17), Adapter `J3` backlight PWM / reset / TE wiring (#18), and `Xvf3800AudioCodec` are deferred to subsequent bring-up stages.
+This stage integrates the SmartSens `SC2336` 2-lane MIPI-CSI camera (`J1` 24P FPC, shared `I2C_NUM_1` `GPIO7`/`GPIO8` @ 100 kHz `0x30` PID `0xCB3A`, dedicated 24 MHz oscillator `X1`, open-drain `CSI_RST` on `GPIO26`, `1280×720` `RAW8` → ISP `UYVY`, `EspVideo` / `GetCamera()`) on top of the Stage 1.3 `JD9366TC` MIPI-DSI display (`800×1280` physical panel, `LV_DISPLAY_ROTATION_90` → `1280×800` logical landscape, DMA2D) and polled `0x68` touch (`OsptekLcdDisplay` + `lvgl_port_add_touch`) with `NoBacklight`, `BOOT` button (`GPIO35`), Wi-Fi (`WifiBoard` via `ESP-Hosted` v2.13.1 on ESP32-C5), WakeNet/AFE voice loop (`ES8311` + `NS4150` on `J9`), and isolated audio profile selection. Adapter `J3` backlight PWM / reset / TE wiring (#18) and `Xvf3800AudioCodec` (Stage 3) remain deferred to subsequent bring-up stages.

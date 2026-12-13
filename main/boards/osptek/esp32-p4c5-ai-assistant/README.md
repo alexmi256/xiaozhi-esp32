@@ -14,7 +14,7 @@ Custom board scaffold for the OSPTEK ESP32-P4C5 development board (`ESP32-P4NRW3
 - **Shared I2C Bus (`I2C_NUM_1`):** `SDA = GPIO7`, `SCL = GPIO8`
 - **SPI Flash & Co-processor Alignment:**
   - `CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y` is enabled in both variants for the carrier's 16 MB Boya NOR flash chip.
-  - `main/idf_component.yml` pins `espressif/esp_hosted` to `~2.12.9` (`2.12.x`) for `BOARD_TYPE_OSPTEK_ESP32_P4C5_AI_ASSISTANT` to stay aligned with the ESP32-C5 firmware (`ESP32-C5_ESP-Hosted_v2.12.9_merged_0x0.bin`) without `2.13.x` version-mismatch / transport-size warnings.
+  - The ESP32-C5 runs **ESP-Hosted 2.13.1** (`ESP32-C5_ESP-Hosted_v2.13.1_merged_0x0.bin`), matching the stock `espressif/esp_hosted` `^2.12.11` resolution (`2.13.1`) without a board-specific version pin. Keep the C5 and host `esp_hosted` major/minor lines aligned (2.13.x here).
 
 ## Audio Profiles (Build Variants)
 
@@ -60,4 +60,4 @@ idf.py -p /dev/ttyACM0 flash monitor
 
 ## Current Stage Scope
 
-This stage provides headless Wi-Fi (`WifiBoard` via `ESP-Hosted` v2.12.x on ESP32-C5), `BOOT` button (`GPIO35` click + long-press re-provisioning), `NoDisplay`, WakeNet/AFE voice loop (`ES8311` + `NS4150` on `J9`), and isolated audio profile selection. Display/touch, camera, backlight PWM, and `Xvf3800AudioCodec` are deferred to subsequent bring-up stages.
+This stage provides headless Wi-Fi (`WifiBoard` via `ESP-Hosted` v2.13.1 on ESP32-C5), `BOOT` button (`GPIO35` click + long-press re-provisioning), `NoDisplay`, WakeNet/AFE voice loop (`ES8311` + `NS4150` on `J9`), and isolated audio profile selection. Display/touch, camera, backlight PWM, and `Xvf3800AudioCodec` are deferred to subsequent bring-up stages.

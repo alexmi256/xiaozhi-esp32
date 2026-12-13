@@ -45,6 +45,12 @@
 #define TOUCH_RST_PIN GPIO_NUM_NC
 #define TOUCH_INT_PIN GPIO_NUM_NC
 
+// Camera (SC2336 2-lane MIPI-CSI on P4C5 J1; dedicated on-board 24 MHz X1 oscillator;
+// SCCB on shared I2C_NUM_1 GPIO7/GPIO8; CSI_RST GPIO26 open-drain only, no PWDN)
+#define CAMERA_SCCB_CLK_HZ 100000
+#define CAMERA_RESET_PIN GPIO_NUM_26
+#define CAMERA_PWDN_PIN GPIO_NUM_NC
+
 #if CONFIG_OSPTEK_P4C5_AUDIO_PROFILE_ONBOARD
 // Stage 1: On-board ES8311 codec (0x18) + NS4150B mono Class-D amp (GPIO53)
 #define AUDIO_INPUT_SAMPLE_RATE 24000

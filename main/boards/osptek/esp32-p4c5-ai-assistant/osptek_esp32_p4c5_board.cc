@@ -4,6 +4,7 @@
 #include "display/lcd_display.h"
 #include "esp_lcd_jd9366.h"
 #include "esp_lcd_touch_jd9366.h"
+#include "esp_video.h"
 #include "lcd_init_cmds.h"
 #include "wifi_board.h"
 
@@ -15,6 +16,7 @@
 #error "Select an OSPTEK P4C5 audio profile"
 #endif
 
+#include <driver/gpio.h>
 #include <driver/i2c_master.h>
 #include <esp_idf_version.h>
 #include <esp_lcd_mipi_dsi.h>
@@ -24,6 +26,8 @@
 #include <esp_log.h>
 #include <esp_lvgl_port.h>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #define TAG "OsptekEsp32P4c5Board"
 
@@ -139,6 +143,7 @@ private:
     esp_lcd_touch_handle_t tp_ = nullptr;
     lv_indev_t* touch_indev_ = nullptr;
     LcdDisplay* display_ = nullptr;
+    EspVideo* camera_ = nullptr;
     Button boot_button_;
 
     void InitializeI2cBus() {
@@ -277,6 +282,37 @@ private:
         ESP_LOGI(TAG, "JD9366 polled touch initialized at 0x%02X", TOUCH_I2C_ADDR);
     }
 
+    void InitializeCamera() {
+        // CSI_RST (GPIO26) is level-shifted to 1.8 V via D16 (1N4148WT) + R20 (10 kOhm pull-up to
+        // 1V8). Drive it open-drain only and pass GPIO_NUM_NC to esp_video so sc2336_power_on()
+        // never reconfigures GPIO26 as push-pull 3.3 V.
+        gpio_config_t rst_cfg = {};
+        rst_cfg.pin_bit_mask = 1ULL << CAMERA_RESET_PIN;
+        rst_cfg.mode = GPIO_MODE_OUTPUT_OD;
+        rst_cfg.pull_up_en = GPIO_PULLUP_DISABLE;
+        rst_cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
+        rst_cfg.intr_type = GPIO_INTR_DISABLE;
+        ESP_ERROR_CHECK(gpio_config(&rst_cfg));
+        ESP_ERROR_CHECK(gpio_set_level(CAMERA_RESET_PIN, 0));
+        vTaskDelay(pdMS_TO_TICKS(10));
+        ESP_ERROR_CHECK(gpio_set_level(CAMERA_RESET_PIN, 1));
+        vTaskDelay(pdMS_TO_TICKS(10));
+
+        esp_video_init_csi_config_t csi_config = {
+            .sccb_config =
+                {
+                    .init_sccb = false,
+                    .i2c_handle = codec_i2c_bus_,
+                    .freq = CAMERA_SCCB_CLK_HZ,
+                },
+            .reset_pin = GPIO_NUM_NC,
+            .pwdn_pin = CAMERA_PWDN_PIN,
+        };
+        esp_video_init_config_t cam_config = {};
+        cam_config.csi = &csi_config;
+        camera_ = new EspVideo(cam_config);
+    }
+
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
@@ -294,6 +330,7 @@ public:
         InitializeI2cBus();
         InitializeLcd();
         InitializeTouch();
+        InitializeCamera();
         InitializeButtons();
         ESP_LOGI(TAG, "Initialized OSPTEK ESP32-P4C5 board (SKU=%s)", BOARD_NAME);
     }
@@ -312,6 +349,8 @@ public:
     }
 
     virtual Display* GetDisplay() override { return display_; }
+
+    virtual Camera* GetCamera() override { return camera_; }
 };
 
 DECLARE_BOARD(OsptekEsp32P4c5Board);
